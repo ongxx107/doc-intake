@@ -21,6 +21,20 @@ def test_keyword_search_finds_an_exact_name_and_marks_it(library):
     assert all("BlueCurrent" in hit["content"] for hit in result["passages"])
 
 
+def test_a_highlight_covers_the_body_and_only_when_a_word_in_it_matched(library):
+    result = search(library, "Fjordline", mode="keyword", limit=50)
+
+    hits = result["passages"]
+    # Headings are indexed too, so a passage can match on its breadcrumb alone.
+    by_heading = [hit for hit in hits if "fjordline" not in hit["content"].lower()]
+    assert by_heading
+    assert all(hit["highlight"] is None for hit in by_heading)
+    in_body = [hit for hit in hits if hit["highlight"] is not None]
+    assert in_body
+    assert all("<<Fjordline>>" in hit["highlight"] for hit in in_body)
+    assert not any(hit["highlight"].lstrip().startswith("#") for hit in in_body)
+
+
 def test_keyword_search_matches_word_forms_not_just_exact_strings(library):
     # "certificates expiring" is not in any document; "certificate ... expired" is.
     result = search(library, "certificates expiring", mode="keyword")

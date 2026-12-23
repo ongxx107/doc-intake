@@ -33,6 +33,9 @@ RRF_K = 60
 # its embedding is at least this close to it. Tuned for bge-small-en-v1.5:
 # right matches measured 0.66 and up, near misses 0.64 and down.
 ENTITY_SIMILARITY_FLOOR = 0.65
+# The headings a passage opens with. `section` already carries them, so the
+# highlighted excerpt is cut from the text below.
+LEADING_HEADINGS = r"^(\s*#{1,6}[ \t]+[^\n]*\n)+"
 
 
 @dataclass(frozen=True)
@@ -43,7 +46,9 @@ class ChunkHit:
     ordinal: int
     section: str
     content: str
-    # The passage with matched words wrapped in << >>, when full-text matched.
+    # An excerpt of the passage's body with matched words wrapped in << >>.
+    # None when no word in the body matched: vector-only hits, and passages
+    # that matched on their headings alone.
     highlight: str | None
     score: float
     semantic_rank: int | None
@@ -100,7 +105,9 @@ _CHUNK_SEARCH = text(
            c.content,
            CASE WHEN f.lexical_rank IS NOT NULL THEN
                ts_headline(
-                   'english', c.content, websearch_to_tsquery('english', :query),
+                   'english',
+                   regexp_replace(c.content, :leading_headings, ''),
+                   websearch_to_tsquery('english', :query),
                    'StartSel=<<, StopSel=>>, MaxWords=45, MinWords=20, MaxFragments=2'
                )
            END AS highlight,
@@ -151,6 +158,7 @@ def search_chunks(
         {
             "qvec": embedder.embed_query(query),
             "query": query,
+            "leading_headings": LEADING_HEADINGS,
             "ready": STATUS_READY,
             "document_id": str(document_id) if document_id else None,
             "semantic_limit": 0 if mode == "keyword" else candidates,
@@ -167,7 +175,7 @@ def search_chunks(
             ordinal=row.ordinal,
             section=row.section,
             content=row.content,
-            highlight=row.highlight,
+            highlight=row.highlight if row.highlight and "<<" in row.highlight else None,
             score=float(row.score),
             semantic_rank=row.semantic_rank,
             lexical_rank=row.lexical_rank,
