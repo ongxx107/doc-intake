@@ -43,6 +43,10 @@ def create_app(context: AppContext | None = None) -> FastAPI:
         version=__version__,
         description="Documents in; searchable markdown, vectors and a knowledge graph out.",
         lifespan=lifespan,
+        # Under /api, so the one proxy rule that reaches the API reaches its docs too.
+        docs_url="/api/docs",
+        openapi_url="/api/openapi.json",
+        redoc_url=None,
     )
     app.add_middleware(
         CORSMiddleware,
