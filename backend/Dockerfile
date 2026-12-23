@@ -13,6 +13,12 @@ ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 
+# Both targets run as this unprivileged user, so the upload and model volumes
+# can be shared between a development and a production container.
+RUN useradd --create-home --uid 1000 app \
+    && mkdir -p /data /models \
+    && chown -R app:app /data /models
+
 WORKDIR /app
 
 # Dependencies first: this layer is rebuilt only when the lockfile changes.
@@ -28,6 +34,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 COPY . .
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen
+USER app
 
 EXPOSE 8000
 CMD ["sh", "-c", "alembic upgrade head && uvicorn docintake.main:app --host 0.0.0.0 --port 8000"]
@@ -39,9 +46,6 @@ COPY . .
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev
 
-RUN useradd --create-home --uid 1000 app \
-    && mkdir -p /data /models \
-    && chown -R app:app /data /models
 USER app
 
 EXPOSE 8000
