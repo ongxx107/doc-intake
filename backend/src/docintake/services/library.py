@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import uuid
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,8 @@ from docintake.conversion import format_of
 from docintake.models import STATUS_QUEUED, Chunk, Document, Entity, Mention, Relation
 from docintake.services.graph import similar_documents
 from docintake.services.knowledge import delete_orphan_entities
+
+logger = logging.getLogger(__name__)
 
 
 class UploadTooLarge(Exception):
@@ -67,7 +70,12 @@ def delete_document(session: Session, document_id: uuid.UUID) -> bool:
     session.delete(document)
     session.flush()
     delete_orphan_entities(session)
-    path.unlink(missing_ok=True)
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        # The row is what makes a document exist. A stored file that cannot be
+        # removed is wasted space, not a reason to refuse the deletion.
+        logger.warning("Could not remove the stored file %s", path, exc_info=True)
     return True
 
 

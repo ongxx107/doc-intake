@@ -54,6 +54,18 @@ def test_deleting_the_last_document_leaves_nothing_behind(client, context, sampl
     assert client.get("/api/graph").json() == {"nodes": [], "edges": []}
 
 
+def test_a_document_is_still_deleted_when_its_file_cannot_be_removed(client, samples, monkeypatch):
+    detail = ingest(client, samples["md"])
+
+    def refuse(self, missing_ok=False):
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "unlink", refuse)
+
+    assert client.delete(f"/api/documents/{detail['id']}").status_code == 204
+    assert client.get("/api/documents").json() == []
+
+
 def test_a_deleted_file_can_be_uploaded_again(client, samples):
     first = ingest(client, samples["md"])
     client.delete(f"/api/documents/{first['id']}")
