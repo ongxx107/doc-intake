@@ -1,0 +1,66 @@
+name: doc-intake
+
+# The full stack: PostgreSQL with pgvector, the FastAPI/LangGraph backend,
+# and the React front end served by nginx.
+#
+#   docker compose up --build
+#
+# Ports are bound to 127.0.0.1 only. The app has no authentication, so it
+# should not be reachable from the network.
+
+services:
+  db:
+    image: pgvector/pgvector:1.0.0-pg17
+    environment:
+      POSTGRES_USER: docintake
+      POSTGRES_PASSWORD: docintake
+      POSTGRES_DB: docintake
+    ports:
+      - "127.0.0.1:${DB_PORT:-5544}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U docintake -d docintake"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build:
+      context: ./backend
+      target: prod
+    environment:
+      DATABASE_URL: postgresql+psycopg://docintake:docintake@db:5432/docintake
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-claude-opus-5-6}
+      EXTRACTION_MODEL: ${EXTRACTION_MODEL:-}
+      DATA_DIR: /data
+      FASTEMBED_CACHE_PATH: /models
+    volumes:
+      - uploads:/data
+      - models:/models
+    ports:
+      - "127.0.0.1:${API_PORT:-8100}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  web:
+    build:
+      context: ./frontend
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8180}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  uploads:
+  models:

@@ -1,0 +1,8 @@
+# The code runs in Linux containers whatever it was checked out on.
+* text=auto eol=lf
+
+*.docx binary
+*.pptx binary
+*.xlsx binary
+*.pdf  binary
+*.png  binary

@@ -1,0 +1,24 @@
+# Development override: the backend runs from the mounted source tree with
+# hot reload, and carries the dev dependencies so tests can run inside it.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d db api
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml exec api pytest
+#
+# The front end runs on the host with `pnpm dev` (see frontend/).
+
+services:
+  api:
+    build:
+      target: dev
+    command: >
+      sh -c "alembic upgrade head &&
+             uvicorn docintake.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir src"
+    environment:
+      # Bind mounts from a Windows or macOS host do not deliver inotify events.
+      WATCHFILES_FORCE_POLLING: "true"
+      CORS_ORIGINS: '["http://localhost:5173","http://127.0.0.1:5173"]'
+      TEST_DATABASE_URL: postgresql+psycopg://docintake:docintake@db:5432/docintake_test
+    volumes:
+      - ./backend:/app
+      - uploads:/data
+      - models:/models
