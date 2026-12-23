@@ -1,0 +1,281 @@
+"""The ingestion workflow, driven through the HTTP API."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from fpdf import FPDF
+from sqlalchemy import func, select
+
+from docintake.models import Chunk, Document, Entity, Mention, Relation
+from docintake.services.ingestion import PIPELINE_STEPS
+from helpers import ingest, steps, upload, wait_until_done
+
+
+def count(context, model) -> int:
+    with context.db.session() as session:
+        return session.scalar(select(func.count()).select_from(model))
+
+
+def test_a_word_document_goes_through_every_step(client, context, llm, samples):
+    detail = ingest(client, samples["docx"])
+
+    assert detail["status"] == "ready"
+    assert (detail["route"], detail["converter"]) == ("convert", "markitdown")
+    assert detail["title"] == "Q3 2026 Business Review"
+    assert detail["summary"] == "A document about Q3 2026 Business Review."
+    assert detail["doc_type"] == "test document"
+    assert detail["stage"] is None and detail["error"] is None
+    assert detail["warnings"] == []
+
+    # One log entry per step, in order, each with a duration and a description.
+    assert [entry["step"] for entry in detail["pipeline"]] == PIPELINE_STEPS
+    assert all(entry["status"] == "done" for entry in detail["pipeline"])
+    assert all(entry["ms"] is not None and entry["detail"] for entry in detail["pipeline"])
+
+    # One extraction call per chunk, fanned out by the workflow.
+    assert detail["chunks"] >= 2
+    assert llm.calls["extract"] == detail["chunks"]
+    assert llm.calls["profile"] == 1
+
+    names = {entity["name"] for entity in detail["top_entities"]}
+    assert {"Kestrel S2", "Harbor", "Fjordline Aquaculture", "Priya Nair"} <= names
+    assert detail["entities"] == len(names)
+    assert count(context, Relation) > 0
+
+
+def test_the_markdown_the_model_saw_can_be_read_back(client, samples):
+    detail = ingest(client, samples["docx"])
+
+    response = client.get(f"/api/documents/{detail['id']}/markdown")
+
+    assert response.status_code == 200
+    assert response.json()["title"] == "Q3 2026 Business Review"
+    assert "| Iberia | 410 | 300 | 36.7% |" in response.json()["markdown"]
+
+
+def test_every_chunk_gets_a_vector_and_the_document_gets_their_mean(client, context, samples):
+    detail = ingest(client, samples["html"])
+
+    with context.db.session() as session:
+        chunks = session.scalars(select(Chunk).order_by(Chunk.ordinal)).all()
+        assert len(chunks) == detail["chunks"]
+        assert all(chunk.embedding is not None and len(chunk.embedding) == 384 for chunk in chunks)
+        assert [chunk.ordinal for chunk in chunks] == list(range(len(chunks)))
+        assert chunks[0].section.startswith("Customer interview: Fjordline Aquaculture")
+        assert chunks[0].document.embedding is not None
+
+
+def test_text_formats_skip_conversion(client, samples):
+    markdown = ingest(client, samples["md"])
+    plain = ingest(client, samples["txt"])
+
+    for detail in (markdown, plain):
+        assert detail["status"] == "ready"
+        assert (detail["route"], detail["converter"]) == ("native", None)
+        # Reading the file still shows as the convert step, so every document
+        # has the same seven steps.
+        assert [entry["step"] for entry in detail["pipeline"]] == PIPELINE_STEPS
+    assert "already text" in markdown["pipeline"][0]["detail"]
+    assert markdown["title"] == "Harbor Platform Architecture"
+
+
+def test_an_unsupported_format_is_refused_with_the_list_of_supported_ones(
+    client, context, llm, tmp_path
+):
+    path = tmp_path / "diagram.png"
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+
+    detail = ingest(client, path)
+
+    assert detail["status"] == "unsupported"
+    assert detail["route"] == "unsupported"
+    assert "'.png' is not a format I can read" in detail["error"]
+    for fmt in ("docx", "pdf", "pptx", "xlsx", "md"):
+        assert fmt in detail["error"]
+    assert steps(detail) == {"inspect": "done"}
+    assert count(context, Chunk) == 0
+    assert not llm.calls  # the model is never asked about a file nobody can read
+
+
+def test_uploading_the_same_bytes_again_returns_the_existing_document(client, context, samples):
+    first = ingest(client, samples["md"])
+
+    again = upload(client, samples["md"], name="renamed-copy.md")
+
+    assert again["created"] is False
+    assert again["document"]["id"] == first["id"]
+    assert again["document"]["filename"] == samples["md"].name
+    assert len(client.get("/api/documents").json()) == 1
+    assert count(context, Chunk) == first["chunks"]
+
+
+def test_several_files_can_be_uploaded_at_once(client, samples):
+    with samples["md"].open("rb") as first, samples["txt"].open("rb") as second:
+        response = client.post(
+            "/api/documents",
+            files=[("files", ("a.md", first)), ("files", ("b.txt", second))],
+        )
+
+    results = response.json()["results"]
+    assert [result["created"] for result in results] == [True, True]
+    for result in results:
+        assert wait_until_done(client, result["document"]["id"])["status"] == "ready"
+
+
+def test_a_renamed_file_fails_at_inspection_with_a_message_for_the_user(client, tmp_path):
+    path = tmp_path / "report.pdf"
+    path.write_text("Not actually a PDF.")
+
+    detail = ingest(client, path)
+
+    assert detail["status"] == "failed"
+    assert detail["error"] == "The file has a .pdf extension but is not a PDF."
+    assert detail["pipeline"] == [
+        {"step": "inspect", "status": "failed", "ms": None, "detail": detail["error"]}
+    ]
+
+
+def test_a_scanned_pdf_fails_at_conversion_and_says_what_to_do(client, tmp_path):
+    pdf = FPDF(format="A4")
+    pdf.add_page()
+    pdf.rect(20, 20, 120, 80, style="F")
+    path = tmp_path / "scan.pdf"
+    pdf.output(str(path))
+
+    detail = ingest(client, path)
+
+    assert detail["status"] == "failed"
+    assert "no text layer" in detail["error"] and "OCR" in detail["error"]
+    assert steps(detail) == {"inspect": "done", "convert": "failed"}
+
+
+def test_a_file_with_nothing_in_it_fails_instead_of_becoming_an_empty_document(client, tmp_path):
+    path = tmp_path / "blank.txt"
+    path.write_text("   \n\n  \n")
+
+    detail = ingest(client, path)
+
+    assert detail["status"] == "failed"
+    assert detail["error"] == "The document contains no readable text."
+
+
+def test_without_a_model_documents_are_still_converted_indexed_and_searchable(
+    client_without_model, samples
+):
+    client = client_without_model
+
+    detail = ingest(client, samples["pdf"])
+
+    assert detail["status"] == "ready"
+    assert steps(detail) == {
+        "inspect": "done",
+        "convert": "done",
+        "chunk": "done",
+        "embed": "done",
+        "profile": "done",
+        "extract": "skipped",
+        "link": "skipped",
+    }
+    # The title comes from the document itself.
+    assert detail["title"] == "Kestrel S2 Water Quality Buoy"
+    assert detail["summary"] is None
+    assert detail["entities"] == 0
+    hits = client.get("/api/search", params={"q": "dissolved oxygen accuracy"}).json()
+    assert hits["passages"][0]["document_id"] == detail["id"]
+    assert client.get("/api/health").json()["llm"] is False
+
+
+def test_without_a_title_heading_the_filename_is_the_title(client_without_model, samples):
+    spreadsheet = ingest(client_without_model, samples["xlsx"])
+    plain = ingest(client_without_model, samples["txt"])
+
+    assert spreadsheet["title"] == "sales pipeline"
+    assert plain["title"] == "incident review 2026 09 14"
+
+
+def test_one_passage_failing_extraction_costs_a_warning_not_the_document(client, llm, samples):
+    llm.fail_extraction_on = "Renewal risk"
+
+    detail = ingest(client, samples["html"])
+
+    assert detail["status"] == "ready"
+    assert detail["warnings"] == [
+        "Extraction skipped for a passage: The model declined to process this passage."
+    ]
+    assert detail["entities"] > 0
+
+
+def test_a_failed_summary_falls_back_to_the_documents_own_title(client, llm, samples):
+    llm.fail_profile = True
+
+    detail = ingest(client, samples["md"])
+
+    assert detail["status"] == "ready"
+    assert detail["title"] == "Harbor Platform Architecture"
+    assert detail["summary"] is None
+    assert detail["warnings"] == ["Summary skipped: The model is unavailable."]
+
+
+def test_retrying_a_document_replaces_its_chunks_and_knowledge(client, context, samples):
+    first = ingest(client, samples["html"])
+    before = (count(context, Chunk), count(context, Entity), count(context, Mention))
+
+    response = client.post(f"/api/documents/{first['id']}/retry")
+    assert response.status_code == 200
+    assert response.json()["status"] == "queued"
+    second = wait_until_done(client, first["id"])
+
+    assert second["status"] == "ready"
+    assert [entry["step"] for entry in second["pipeline"]] == PIPELINE_STEPS
+    assert (count(context, Chunk), count(context, Entity), count(context, Mention)) == before
+
+
+def test_an_upload_over_the_size_limit_is_rejected(client, context, samples):
+    context.settings.max_upload_mb = 0
+
+    with samples["md"].open("rb") as handle:
+        response = client.post("/api/documents", files=[("files", ("big.md", handle))])
+
+    assert response.status_code == 413
+    assert "larger than 0 MB" in response.json()["detail"]
+    assert client.get("/api/documents").json() == []
+
+
+def test_an_upload_cannot_choose_where_it_is_stored(client, context, samples):
+    result = upload(client, samples["md"], name="../../outside/evil.md")
+    wait_until_done(client, result["document"]["id"])
+
+    assert result["document"]["filename"] == "evil.md"
+    stored = list(context.settings.upload_dir.iterdir())
+    assert len(stored) == 1
+    assert stored[0].parent == context.settings.upload_dir
+    assert not (Path(context.settings.data_dir).parent / "outside").exists()
+
+
+def test_documents_left_unfinished_by_a_restart_are_picked_up_again(client, context, samples):
+    result = upload(client, samples["md"])
+    document_id = result["document"]["id"]
+    wait_until_done(client, document_id)
+    with context.db.session() as session:
+        session.get(Document, document_id).status = "processing"
+
+    assert context.ingestion.resume_unfinished() == 1
+
+    assert wait_until_done(client, document_id)["status"] == "ready"
+
+
+def test_the_service_describes_itself(client):
+    health = client.get("/api/health").json()
+    formats = client.get("/api/formats").json()["formats"]
+    diagrams = client.get("/api/workflows").json()
+
+    assert health["status"] == "ok" and health["llm"] is True
+    assert health["embedding_model"] == "hash"
+    assert health["pipeline_steps"] == PIPELINE_STEPS
+    assert {"format": "pdf", "route": "convert", "converter": "pdf-layout"} in formats
+    assert {"format": "md", "route": "native", "converter": None} in formats
+    # The diagrams are drawn from the compiled graphs, so they cannot go stale.
+    assert "inspect -. &nbsp;unsupported&nbsp; .-> refuse" in diagrams["ingest"]
+    assert "plan_extraction -.-> extract" in diagrams["ingest"]
+    assert "retrieve -.-> expand" in diagrams["ask"]
