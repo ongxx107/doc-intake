@@ -274,7 +274,7 @@ class ClaudeLLM:
 
             stop_reason = response.stop_reason or "unknown"
             if stop_reason == "refusal":
-                raise LLMRefusal("The model declined to process this passage.")
+                raise LLMRefusal("The model declined to process this text.")
             if stop_reason == "end_turn" and response.parsed_output is not None:
                 return response.parsed_output
         raise LLMError(f"The model returned no usable output ({stop_reason}).")
@@ -290,7 +290,8 @@ class ClaudeLLM:
         if isinstance(exc, anthropic.RateLimitError):
             return "The Anthropic API rate limit was hit, even after retrying."
         if isinstance(exc, anthropic.APIStatusError):
-            return f"The Anthropic API returned an error ({exc.status_code}): {exc.message}"
+            # The SDK's message already opens with the status code.
+            return f"The Anthropic API returned an error: {exc.message}"
         if isinstance(exc, anthropic.APIConnectionError):
             return "The Anthropic API could not be reached."
         return f"The model call failed: {exc}"

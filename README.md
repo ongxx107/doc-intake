@@ -196,8 +196,9 @@ cd frontend && pnpm lint && pnpm typecheck && pnpm test && pnpm build
 
 The backend tests run against a real PostgreSQL, in a separate
 `docintake_test` database, because search and the graph are SQL. The language
-model and the embedding model are replaced by deterministic doubles, so the
-suite needs no API key and no network. CI runs the same checks on every push
+model and the embedding model are replaced by deterministic doubles, and the
+Claude client is tested against a local stand-in for the API, so the suite
+needs no API key and no network. CI runs the same checks on every push
 ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
 
 `backend/scripts/make_samples.py` regenerates the sample documents.
