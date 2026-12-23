@@ -164,6 +164,10 @@ Set these in `.env`:
 | `EXTRACTION_MODEL` | same as `LLM_MODEL` | Extraction makes one call per passage, so it is most of the cost of ingestion. A smaller model here, such as `claude-haiku-5-5`, cuts it. |
 | `WEB_PORT`, `API_PORT`, `DB_PORT` | `8180`, `8100`, `5544` | Ports on the host. |
 
+A variable that is already set in your shell wins over `.env`, as always with
+Docker Compose. If the app reports a rejected key after you put a good one in
+`.env`, look for an old `ANTHROPIC_API_KEY` in your environment.
+
 Claude Opus 5.6 needs an organization with 30-day data retention. Under zero
 data retention, set `LLM_MODEL=claude-opus-5-5`. Requests to the models that
 support it (the Opus 5 family, Sonnet 5.5 and 5.6, Fable 5.1 and 5.2) opt in
