@@ -1,0 +1,289 @@
+@import "tailwindcss";
+
+/*
+  Colour roles. The chrome is monochrome on purpose: hue is reserved for data
+  (the three entity groups on the map) and for status. Light and dark are both
+  chosen values, not an automatic flip.
+*/
+:root {
+  color-scheme: light;
+  --plane: #f9f9f9;
+  --surface: #ffffff;
+  --surface-2: #f3f3f3;
+  --ink: #191919;
+  --ink-2: #666666;
+  --line: #e7e7e7;
+  --line-2: #c2c2c2;
+  --series-1: #257de0;
+  --series-2: #f47230;
+  --series-3: #00b894;
+  --good: #0aac23;
+  --good-text: #006c10;
+  --warning: #fbb315;
+  --critical: #dc3c3d;
+  --mark: rgb(251 179 21 / 0.35);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+    --plane: #0b0b0b;
+    --surface: #191919;
+    --surface-2: #242424;
+    --ink: #efefef;
+    --ink-2: #9c9c9c;
+    --line: #303030;
+    --line-2: #474747;
+    --series-1: #338ced;
+    --series-2: #e76624;
+    --series-3: #00a888;
+    --good-text: #53c556;
+    --critical: #eb6263;
+    --mark: rgb(251 179 21 / 0.3);
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --plane: #0b0b0b;
+  --surface: #191919;
+  --surface-2: #242424;
+  --ink: #efefef;
+  --ink-2: #9c9c9c;
+  --line: #303030;
+  --line-2: #474747;
+  --series-1: #338ced;
+  --series-2: #e76624;
+  --series-3: #00a888;
+  --good-text: #53c556;
+  --critical: #eb6263;
+  --mark: rgb(251 179 21 / 0.3);
+}
+
+@theme inline {
+  --color-plane: var(--plane);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-line: var(--line);
+  --color-line-2: var(--line-2);
+  --color-series-1: var(--series-1);
+  --color-series-2: var(--series-2);
+  --color-series-3: var(--series-3);
+  --color-good: var(--good);
+  --color-good-text: var(--good-text);
+  --color-warning: var(--warning);
+  --color-critical: var(--critical);
+  --color-mark: var(--mark);
+  --font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background: var(--plane);
+    color: var(--ink);
+  }
+
+  body {
+    margin: 0;
+    font-size: 0.875rem;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--series-1);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+
+  mark {
+    background: var(--mark);
+    color: inherit;
+    border-radius: 2px;
+    padding: 0 1px;
+  }
+
+  ::selection {
+    background: var(--mark);
+  }
+}
+
+/* Thin, quiet scrollbars inside panels. */
+.scroll-quiet {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-2) transparent;
+}
+
+/*
+  Rendered markdown: converted documents and model answers. Sized for a side
+  panel, so headings step down gently and tables scroll sideways on their own.
+*/
+.prose-doc {
+  overflow-wrap: anywhere;
+}
+
+.prose-doc > :first-child {
+  margin-top: 0;
+}
+
+.prose-doc > :last-child {
+  margin-bottom: 0;
+}
+
+.prose-doc h1,
+.prose-doc h2,
+.prose-doc h3,
+.prose-doc h4 {
+  font-weight: 650;
+  line-height: 1.25;
+  margin: 1.4em 0 0.5em;
+}
+
+.prose-doc h1 {
+  font-size: 1.35em;
+}
+
+.prose-doc h2 {
+  font-size: 1.15em;
+}
+
+.prose-doc h3,
+.prose-doc h4 {
+  font-size: 1em;
+}
+
+.prose-doc p,
+.prose-doc ul,
+.prose-doc ol,
+.prose-doc blockquote,
+.prose-doc pre,
+.prose-doc .table-scroll {
+  margin: 0.7em 0;
+}
+
+.prose-doc ul,
+.prose-doc ol {
+  padding-left: 1.3em;
+}
+
+.prose-doc ul {
+  list-style: disc;
+}
+
+.prose-doc ol {
+  list-style: decimal;
+}
+
+.prose-doc li + li {
+  margin-top: 0.25em;
+}
+
+.prose-doc blockquote {
+  border-left: 2px solid var(--line-2);
+  padding-left: 0.9em;
+  color: var(--ink-2);
+}
+
+.prose-doc code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  background: var(--surface-2);
+  border-radius: 4px;
+  padding: 0.1em 0.3em;
+}
+
+.prose-doc pre {
+  background: var(--surface-2);
+  border-radius: 6px;
+  padding: 0.75em 0.9em;
+  overflow-x: auto;
+}
+
+.prose-doc pre code {
+  background: none;
+  padding: 0;
+}
+
+.prose-doc .table-scroll {
+  overflow-x: auto;
+}
+
+.prose-doc table {
+  border-collapse: collapse;
+  font-size: 0.93em;
+  font-variant-numeric: tabular-nums;
+}
+
+.prose-doc th,
+.prose-doc td {
+  border-bottom: 1px solid var(--line);
+  padding: 0.35em 0.8em 0.35em 0;
+  text-align: left;
+  vertical-align: top;
+}
+
+.prose-doc th {
+  font-weight: 600;
+  border-bottom-color: var(--line-2);
+  white-space: nowrap;
+}
+
+.prose-doc a {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.prose-doc hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 1.2em 0;
+}
+
+@keyframes indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(250%);
+  }
+}
+
+.bar-indeterminate {
+  animation: indeterminate 1.3s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar-indeterminate,
+  .animate-spin,
+  .animate-pulse {
+    animation: none;
+  }
+}
+
+/*
+ * The map's hover card comes from force-graph, which adds its own stylesheet
+ * after this one. The doubled class outranks it, so the card takes our look.
+ */
+.float-tooltip-kap.float-tooltip-kap {
+  padding: 6px 10px;
+  border: 1px solid var(--line-2);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.45;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.18);
+}
