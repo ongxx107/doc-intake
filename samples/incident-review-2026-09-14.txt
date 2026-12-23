@@ -1,0 +1,33 @@
+INCIDENT REVIEW: HARBOR INGESTION OUTAGE, 14 SEPTEMBER 2026
+
+Author: Priya Nair
+Severity: 2
+Duration: 3 hours 20 minutes (06:10 to 09:30 UTC)
+
+What happened
+
+At 06:10 UTC the TLS certificate on the Harbor MQTT broker expired. LoRaWAN gateways could
+no longer connect, and the ingest service received no readings. Dashboards showed stale data
+for every customer. The on-call engineer was paged at 06:25 by the "no data" alert, and at
+first suspected the gateways. The expired certificate was found at 09:05 and replaced by
+09:30.
+
+Impact
+
+No readings were lost. Every Kestrel S2 stores 72 hours of readings on board, and all buoys
+replayed their backlog within 40 minutes of the broker coming back. Customer alerts did not
+fire during the outage. Fjordline Aquaculture and Dunmore Port Authority both contacted
+support.
+
+Why it happened
+
+The certificate was renewed by hand once a year, and the calendar reminder belonged to an
+engineer who left Saltmarsh Instruments in June. Nothing monitored the expiry date.
+
+Actions
+
+1. Automate certificate rotation for the MQTT broker. Owner: Priya Nair. Due: 30 November
+   2026.
+2. Alert when any certificate is within 21 days of expiry. Done on 16 September.
+3. Tell customers when alerts are not being evaluated, instead of showing stale data.
+   Owner: Daniel Okafor. Due: 31 October 2026.
