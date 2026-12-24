@@ -265,8 +265,7 @@ and LangGraph for the control flow) and builds the rest around them:
 conversion runs locally, documents are kept and indexed instead of being
 answered about once, and a knowledge graph ties the library together.
 
-The screenshots were taken with the test suite's scripted stand-in for the
-model, so the document types, summaries and relation labels in them are
-placeholders. With an API key those come from Claude.
+The screenshots show the seven documents in [`samples/`](samples/) after
+ingestion with `claude-opus-5-6`.
 
 ![A document's details in the light theme](docs/screenshots/document-light.jpg)
