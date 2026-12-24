@@ -204,15 +204,25 @@ function DocumentStatusLine({ document }: { document: DocumentSummary }) {
     );
   }
 
+  const counts = [
+    plural(document.chunks, "passage"),
+    document.entities > 0 && plural(document.entities, "entity", "entities"),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  // The counts always show in full; a long document type is what gives way.
   return (
-    <span className="mt-0.5 block truncate text-xs text-ink-2">
-      {[
-        document.doc_type,
-        plural(document.chunks, "passage"),
-        document.entities > 0 && plural(document.entities, "entity", "entities"),
-      ]
-        .filter(Boolean)
-        .join(" · ")}
+    <span className="mt-0.5 flex text-xs text-ink-2">
+      {document.doc_type && (
+        <span className="min-w-0 truncate" title={document.doc_type}>
+          {document.doc_type}
+        </span>
+      )}
+      <span className="shrink-0 whitespace-pre">
+        {document.doc_type ? " · " : ""}
+        {counts}
+      </span>
     </span>
   );
 }
