@@ -115,8 +115,13 @@ function Trail() {
       </button>
       {trail.map((step, index) => {
         const last = index === trail.length - 1;
+        // Every step can shrink to fit. The earlier ones give way first, down to
+        // nothing if they must, so the current one stays readable longest.
         return (
-          <span key={step.id} className={cx("flex items-center gap-0.5", last ? "min-w-0" : "shrink")}>
+          <span
+            key={step.id}
+            className={cx("flex min-w-0 items-center gap-0.5", !last && "shrink-[4] overflow-x-clip")}
+          >
             <ChevronRight aria-hidden className="size-3.5 shrink-0 text-ink-2" />
             <button
               type="button"
