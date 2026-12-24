@@ -1,7 +1,8 @@
 import ForceGraph, { type LinkObject, type NodeObject } from "force-graph";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 
 import type { Graph, GraphEdge, GraphNode } from "../api/types";
+import { frameNodes, type Corner } from "../lib/frame";
 import { groupOf, type EntityGroup } from "../lib/nodes";
 import { plural } from "../lib/text";
 
@@ -24,6 +25,8 @@ interface GraphCanvasProps {
   focusId: string | null;
   /** Changes whenever the colour theme does, so the canvas repaints in it. */
   themeKey: string;
+  /** What lies over the map's bottom-left corner, the legend. Nodes and labels are kept out from under it. */
+  overlay?: RefObject<HTMLElement | null>;
   onSelect: (node: GraphNode | null) => void;
   onExplore: (node: GraphNode) => void;
 }
@@ -31,6 +34,10 @@ interface GraphCanvasProps {
 const LABEL_PX = 11;
 const LABEL_MAX = 28;
 const DOUBLE_CLICK_MS = 350;
+const MIN_ZOOM = 0.3;
+const MAX_ZOOM = 6;
+/** Air between the overlay and the nearest node, in pixels. */
+const OVERLAY_GAP = 8;
 
 /**
  * Room to leave around the graph when it is framed, in pixels. Framing goes by
@@ -39,6 +46,22 @@ const DOUBLE_CLICK_MS = 350;
  */
 const fitPadding = (element: HTMLElement) =>
   Math.round(Math.max(28, Math.min(80, element.clientWidth * 0.12)));
+
+/** How far the overlay reaches into the canvas from its bottom-left corner, if it lies over it at all. */
+function coveredCorner(canvas: HTMLElement, overlay: HTMLElement | null | undefined): Corner | null {
+  if (!overlay) return null;
+  const outer = canvas.getBoundingClientRect();
+  const inner = overlay.getBoundingClientRect();
+  const overlaps =
+    inner.width > 0 &&
+    inner.left < outer.right &&
+    inner.right > outer.left &&
+    inner.top < outer.bottom &&
+    inner.bottom > outer.top;
+  return overlaps
+    ? { width: inner.right - outer.left + OVERLAY_GAP, height: outer.bottom - inner.top + OVERLAY_GAP }
+    : null;
+}
 
 /**
  * The map: documents and entities as a force-directed graph on a canvas.
@@ -60,6 +83,10 @@ export default function GraphCanvas(props: GraphCanvasProps) {
   const neighbours = useRef(new Map<string, Set<string>>());
   const palette = useRef<Palette>(readPalette());
   const fitPending = useRef(false);
+  // Frames the whole graph over the given number of milliseconds, once there is one.
+  const fit = useRef<(ms: number) => void>(() => undefined);
+  // The corner the overlay covered when the graph was last framed.
+  const covered = useRef<Corner | null>(null);
 
   useEffect(() => {
     const element = container.current;
@@ -145,15 +172,15 @@ export default function GraphCanvas(props: GraphCanvasProps) {
       .onEngineStop(() => {
         if (fitPending.current) {
           fitPending.current = false;
-          graph.zoomToFit(400, fitPadding(element));
+          fit.current(400);
         }
       })
       .warmupTicks(40)
       .cooldownTime(4000)
       .d3AlphaDecay(0.045)
       .d3VelocityDecay(0.35)
-      .minZoom(0.3)
-      .maxZoom(6);
+      .minZoom(MIN_ZOOM)
+      .maxZoom(MAX_ZOOM);
 
     graph.d3Force("charge")?.strength(-260);
     graph
@@ -164,6 +191,24 @@ export default function GraphCanvas(props: GraphCanvasProps) {
       // Re-setting an accessor is how force-graph is told to draw a frame.
       graph.nodeRelSize(1);
     }
+
+    fit.current = (ms) => {
+      covered.current = coveredCorner(element, live.current.overlay?.current);
+      const frame = frameNodes(
+        graph.graphData().nodes.map((node) => ({ x: node.x ?? 0, y: node.y ?? 0, r: radius(node) })),
+        {
+          width: graph.width(),
+          height: graph.height(),
+          padding: fitPadding(element),
+          corner: covered.current,
+          minZoom: MIN_ZOOM,
+          maxZoom: MAX_ZOOM,
+        },
+      );
+      if (!frame) return;
+      graph.centerAt(frame.x, frame.y, ms);
+      graph.zoom(frame.zoom, ms);
+    };
 
     function drawLabels(ctx: CanvasRenderingContext2D, scale: number) {
       const colors = palette.current;
@@ -186,10 +231,20 @@ export default function GraphCanvas(props: GraphCanvasProps) {
       type Box = [left: number, top: number, right: number, bottom: number];
       const placed: Box[] = [];
       const pad = 2 / scale;
-      const isFree = (box: Box) =>
-        !placed.some(
-          ([l, t, r, b]) => box[0] < r + pad && box[2] > l - pad && box[1] < b + pad && box[3] > t - pad,
-        );
+      const touch = (a: Box, b: Box) =>
+        a[0] < b[2] + pad && a[2] > b[0] - pad && a[1] < b[3] + pad && a[3] > b[1] - pad;
+
+      // The corner under the overlay is taken as well. A label it crowds out
+      // may go beside its node, where no other label is put.
+      const corner = covered.current;
+      let hidden: Box | null = null;
+      if (corner) {
+        const from = graph.screen2GraphCoords(0, graph.height() - corner.height);
+        const to = graph.screen2GraphCoords(corner.width, graph.height());
+        hidden = [from.x, from.y, to.x, to.y];
+      }
+      const isHidden = (box: Box) => hidden !== null && touch(box, hidden);
+      const isFree = (box: Box) => !isHidden(box) && !placed.some((other) => touch(box, other));
 
       for (const node of [...graph.graphData().nodes].sort((a, b) => priority(b) - priority(a))) {
         if (!isLit(node.id)) continue;
@@ -200,24 +255,24 @@ export default function GraphCanvas(props: GraphCanvasProps) {
           node.label.length > LABEL_MAX ? `${node.label.slice(0, LABEL_MAX - 1)}…` : node.label;
         const width = ctx.measureText(text).width;
         const x = node.x ?? 0;
+        const y = node.y ?? 0;
         const gap = radius(node) + 3 / scale;
-        const boxAt = (at: number): Box => [x - width / 2, at, x + width / 2, at + size];
-        const below = (node.y ?? 0) + gap;
-        const above = (node.y ?? 0) - gap - size;
+        const below: Box = [x - width / 2, y + gap, x + width / 2, y + gap + size];
+        const above: Box = [x - width / 2, y - gap - size, x + width / 2, y - gap];
+        const beside: Box = [x + gap, y - size / 2, x + gap + width, y + size / 2];
 
-        let top = below;
-        if (!isFree(boxAt(below))) {
-          if (isFree(boxAt(above))) top = above;
-          else if (!forced) continue;
-        }
-        placed.push(boxAt(top));
+        const spots = isHidden(below) || isHidden(above) ? [below, above, beside] : [below, above];
+        const spot = spots.find(isFree) ?? (forced ? below : undefined);
+        if (!spot) continue;
+        placed.push(spot);
 
         // A halo in the surface colour keeps text readable over links.
+        const middle = (spot[0] + spot[2]) / 2;
         ctx.lineWidth = 3 / scale;
         ctx.strokeStyle = colors.surface;
-        ctx.strokeText(text, x, top);
+        ctx.strokeText(text, middle, spot[1]);
         ctx.fillStyle = node.kind === "document" || forced ? colors.ink : colors.ink2;
-        ctx.fillText(text, x, top);
+        ctx.fillText(text, middle, spot[1]);
       }
     }
 
@@ -227,7 +282,7 @@ export default function GraphCanvas(props: GraphCanvasProps) {
       graph.width(entry.contentRect.width).height(entry.contentRect.height);
       // Keep the graph framed when the panel changes size.
       clearTimeout(refit);
-      refit = setTimeout(() => graph.zoomToFit(200, fitPadding(element)), 150);
+      refit = setTimeout(() => fit.current(200), 150);
     });
     observer.observe(element);
 
@@ -235,6 +290,7 @@ export default function GraphCanvas(props: GraphCanvasProps) {
     return () => {
       clearTimeout(refit);
       observer.disconnect();
+      fit.current = () => undefined;
       graph._destructor();
       instance.current = null;
       element.replaceChildren();
@@ -267,9 +323,7 @@ export default function GraphCanvas(props: GraphCanvasProps) {
 
     // Frame the new view straight away, from the warm-up layout; the fit when
     // the simulation stops then only has to make a small correction.
-    const early = setTimeout(() => {
-      if (container.current) graph.zoomToFit(300, fitPadding(container.current));
-    }, 250);
+    const early = setTimeout(() => fit.current(300), 250);
     return () => clearTimeout(early);
   }, [props.graph]);
 

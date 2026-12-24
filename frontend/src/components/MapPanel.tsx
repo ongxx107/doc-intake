@@ -1,5 +1,5 @@
 import { ChevronRight, List, Network, Waypoints } from "lucide-react";
-import { lazy, Suspense, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useRef, useState, useSyncExternalStore, type Ref } from "react";
 
 import { useGraph } from "../api/queries";
 import type { Graph, GraphNode } from "../api/types";
@@ -22,6 +22,7 @@ export function MapPanel() {
   const theme = useUi((state) => state.theme);
   const systemDark = useSystemDark();
   const [view, setView] = useState<"map" | "list">("map");
+  const legend = useRef<HTMLDivElement>(null);
 
   const focus = trail.at(-1) ?? null;
   const graph = useGraph(focus?.id ?? null);
@@ -77,11 +78,12 @@ export function MapPanel() {
                 selectedId={selected?.id ?? null}
                 focusId={focus?.id ?? null}
                 themeKey={`${theme}:${systemDark}`}
+                overlay={legend}
                 onSelect={(node) => select(node ? asRef(node) : null)}
                 onExplore={(node) => explore(asRef(node))}
               />
             </div>
-            <Legend graph={graph.data} />
+            <Legend ref={legend} graph={graph.data} />
           </Suspense>
         ) : (
           <div className="relative min-h-0 flex-1">
@@ -135,16 +137,18 @@ function Trail() {
   );
 }
 
-function Legend({ graph }: { graph: Graph }) {
+function Legend({ graph, ref }: { graph: Graph; ref: Ref<HTMLDivElement> }) {
   const groups = new Set(
     graph.nodes.filter((node) => node.kind === "entity").map((node) => groupOf(node.type)),
   );
   const kinds = new Set(graph.edges.map((edge) => edge.kind));
 
   // A strip under the map on a narrow screen, where there is no room to float
-  // it; a card over the map's corner from 1024px up.
+  // it; a card over the map's corner from 1024px up, which the map frames
+  // itself around.
   return (
     <div
+      ref={ref}
       className={cx(
         "pointer-events-none flex flex-wrap gap-x-4 gap-y-1 border-t border-line px-4 py-2 text-xs text-ink-2",
         "lg:absolute lg:bottom-3 lg:left-3 lg:block lg:rounded-lg lg:border lg:bg-surface/90 lg:px-3 lg:backdrop-blur-sm",
