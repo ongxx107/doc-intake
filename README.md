@@ -269,3 +269,7 @@ The screenshots show the seven documents in [`samples/`](samples/) after
 ingestion with `claude-opus-5-6`.
 
 ![A document's details in the light theme](docs/screenshots/document-light.jpg)
+
+## Licence
+
+[MIT](LICENSE).
