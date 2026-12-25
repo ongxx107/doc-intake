@@ -15,7 +15,7 @@ from docintake.config import Settings
 from docintake.conversion import format_of
 from docintake.models import STATUS_QUEUED, Chunk, Document, Entity, Mention, Relation
 from docintake.services.graph import similar_documents
-from docintake.services.knowledge import delete_orphan_entities
+from docintake.services.knowledge import delete_orphan_entities, lock_graph
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +63,8 @@ def add_document(
 
 
 def delete_document(session: Session, document_id: uuid.UUID) -> bool:
+    # Its entities may go with it, so this waits for any document being linked.
+    lock_graph(session)
     document = session.get(Document, document_id)
     if document is None:
         return False

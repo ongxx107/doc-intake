@@ -13,7 +13,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import delete, exists, select
+from sqlalchemy import delete, exists, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -24,6 +24,26 @@ _QUOTES = re.compile(r"[\"'“”‘’`]")
 _NOT_NAME = re.compile(r"[^\w\s&+#./-]")
 _ARTICLE = re.compile(r"^(?:the|a|an) ")
 _KEEPS_S = ("ss", "us", "is", "as", "os")
+
+# Key of the advisory lock that orders changes to the graph: "docintak" in
+# ASCII. Any number nothing else in this database locks on would do.
+_GRAPH_LOCK = 0x646F63696E74616B
+
+
+def lock_graph(session: Session) -> None:
+    """Take this transaction's turn at changing the graph, and keep it until it ends.
+
+    Linking a document reads which entities exist, then points mentions at
+    them. Removing orphans deletes the entities nothing points at. Run at the
+    same moment, one undoes the other: a mention aimed at an entity that has
+    just gone fails the link, and an entity removed a moment before its new
+    mention commits takes that mention with it. A transaction that does
+    either takes this lock, so they happen one at a time.
+
+    Call it before the transaction changes any row. One that waited here
+    while holding rows the lock's owner goes on to need would deadlock.
+    """
+    session.execute(select(func.pg_advisory_xact_lock(_GRAPH_LOCK)))
 
 
 def entity_key(name: str) -> str:
@@ -67,8 +87,8 @@ def store_knowledge(
     """Merge one document's extracted entities and relations into the graph.
 
     `extractions` holds one item per chunk: {"chunk_id", "entities", "relations"}.
-    Safe to run concurrently for different documents: entity creation relies on
-    the unique key and ON CONFLICT rather than on read-then-write.
+    Safe to run concurrently for different documents: it takes the graph lock,
+    so they are merged one at a time, and never while orphans are being removed.
     """
     # First mention wins for the display name, type and description.
     candidates: dict[str, dict[str, str]] = {}
@@ -80,6 +100,7 @@ def store_knowledge(
     if not candidates:
         return KnowledgeStats(0, 0, 0)
 
+    lock_graph(session)
     known = set(session.scalars(select(Entity.key).where(Entity.key.in_(candidates))))
     missing = [key for key in candidates if key not in known]
     if missing:
@@ -147,7 +168,10 @@ def store_knowledge(
 
 
 def delete_orphan_entities(session: Session) -> int:
-    """Remove entities no remaining chunk mentions. Returns how many went."""
+    """Remove entities no remaining chunk mentions. Returns how many went.
+
+    The caller holds the graph lock, taken before it removed the mentions.
+    """
     result = session.execute(delete(Entity).where(~exists().where(Mention.entity_id == Entity.id)))
     return result.rowcount or 0
 

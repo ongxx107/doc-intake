@@ -23,7 +23,7 @@ from docintake.models import (
     Chunk,
     Document,
 )
-from docintake.services.knowledge import delete_orphan_entities
+from docintake.services.knowledge import delete_orphan_entities, lock_graph
 from docintake.workflows.ingest import IngestDeps, build_ingest_graph
 
 logger = logging.getLogger(__name__)
@@ -76,6 +76,9 @@ class IngestionService:
     def _run(self, document_id: uuid.UUID) -> None:
         db = self._deps.db
         with db.session() as session:
+            # Clearing an earlier attempt can remove entities, so this waits
+            # for any other document that is being linked to them.
+            lock_graph(session)
             document = session.get(Document, document_id)
             if document is None:
                 return
