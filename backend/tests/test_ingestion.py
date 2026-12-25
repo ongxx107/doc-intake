@@ -5,16 +5,22 @@ from __future__ import annotations
 from pathlib import Path
 
 from fpdf import FPDF
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, select
 
 from docintake.models import Chunk, Document, Entity, Mention, Relation
 from docintake.services.ingestion import PIPELINE_STEPS
+from fakes import VOCABULARY
 from helpers import ingest, steps, upload, wait_until_done
 
 
 def count(context, model) -> int:
     with context.db.session() as session:
         return session.scalar(select(func.count()).select_from(model))
+
+
+def entity_names(context) -> set[str]:
+    with context.db.session() as session:
+        return set(session.scalars(select(Entity.name)))
 
 
 def test_a_word_document_goes_through_every_step(client, context, llm, samples):
@@ -229,6 +235,27 @@ def test_retrying_a_document_replaces_its_chunks_and_knowledge(client, context, 
     assert second["status"] == "ready"
     assert [entry["step"] for entry in second["pipeline"]] == PIPELINE_STEPS
     assert (count(context, Chunk), count(context, Entity), count(context, Mention)) == before
+
+
+def test_retrying_a_document_forgets_what_it_no_longer_mentions(
+    client, context, monkeypatch, samples
+):
+    interview = ingest(client, samples["html"])
+    ingest(client, samples["pdf"])
+    assert "BlueCurrent Systems" in entity_names(context)  # only the interview mentions it
+
+    # A model does not read a document the same way twice. This time it misses a name.
+    monkeypatch.delitem(VOCABULARY, "BlueCurrent Systems")
+    client.post(f"/api/documents/{interview['id']}/retry")
+    assert wait_until_done(client, interview["id"])["status"] == "ready"
+
+    remaining = entity_names(context)
+    assert "BlueCurrent Systems" not in remaining
+    # What it still mentions stays, whether the datasheet shares it or not.
+    assert {"Kestrel S2", "Fjordline Aquaculture"} <= remaining
+    with context.db.session() as session:
+        unmentioned = select(Entity.name).where(~exists().where(Mention.entity_id == Entity.id))
+        assert session.scalars(unmentioned).all() == []
 
 
 def test_an_upload_over_the_size_limit_is_rejected(client, context, samples):

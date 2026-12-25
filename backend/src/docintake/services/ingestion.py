@@ -23,6 +23,7 @@ from docintake.models import (
     Chunk,
     Document,
 )
+from docintake.services.knowledge import delete_orphan_entities
 from docintake.workflows.ingest import IngestDeps, build_ingest_graph
 
 logger = logging.getLogger(__name__)
@@ -79,7 +80,11 @@ class IngestionService:
             if document is None:
                 return
             # Start clean, so a retry does not inherit a half-finished attempt.
+            # The passages take their mentions with them; entities that only
+            # this document mentioned go too, or a second reading that no
+            # longer finds one would leave it in the graph with no source.
             session.execute(delete(Chunk).where(Chunk.document_id == document_id))
+            delete_orphan_entities(session)
             document.status = STATUS_PROCESSING
             document.stage = PIPELINE_STEPS[0]
             document.stage_done = document.stage_total = 0
