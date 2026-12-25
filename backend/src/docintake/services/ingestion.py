@@ -3,6 +3,9 @@
 Progress is observed, not reported: the runner follows LangGraph's task
 stream, which announces every node as it starts and finishes, and writes what
 it sees to the document row. The workflow's nodes contain no bookkeeping.
+
+Those writes are also how the runner learns that a document was deleted while
+it was being ingested: the row is no longer there to write to, and the run stops.
 """
 
 from __future__ import annotations
@@ -11,6 +14,7 @@ import logging
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from typing import Any
 
 from sqlalchemy import delete, select
@@ -24,7 +28,7 @@ from docintake.models import (
     Document,
 )
 from docintake.services.knowledge import delete_orphan_entities, lock_graph
-from docintake.workflows.ingest import IngestDeps, build_ingest_graph
+from docintake.workflows.ingest import DocumentDeleted, IngestDeps, build_ingest_graph
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +72,8 @@ class IngestionService:
         """Ingest one document, start to finish. Never raises."""
         try:
             self._run(document_id)
+        except DocumentDeleted:
+            logger.info("Ingestion of %s stopped: the document was deleted", document_id)
         except Exception:
             logger.exception("Ingestion of %s could not be recorded", document_id)
 
@@ -101,25 +107,33 @@ class IngestionService:
             }
 
         progress = _Progress(self, document_id)
+        stream = self._graph.stream(
+            state,
+            {"max_concurrency": self._deps.settings.extraction_concurrency},
+            stream_mode="tasks",
+        )
         try:
-            stream = self._graph.stream(
-                state,
-                {"max_concurrency": self._deps.settings.extraction_concurrency},
-                stream_mode="tasks",
-            )
-            for event in stream:
-                progress.observe(event)
+            # Closed on the way out: a run that stops early waits here for the
+            # model calls it has in flight, so none outlives it.
+            with closing(stream):
+                for event in stream:
+                    progress.observe(event)
+        except DocumentDeleted:
+            raise
         except IntakeError as exc:
             progress.fail(str(exc))
         except Exception as exc:
-            logger.exception("Ingestion of %s failed", document_id)
+            # Recorded before it is logged. If the document has been deleted,
+            # that is why the step failed, and `fail` raises to say so.
             progress.fail(f"Unexpected error: {type(exc).__name__}: {exc}")
+            logger.exception("Ingestion of %s failed", document_id)
 
     def _update(self, document_id: uuid.UUID, entry: dict[str, Any] | None = None, **values: Any):
         with self._deps.db.session() as session:
-            document = session.get(Document, document_id)
+            # Locked until the write, so a delete cannot take the row in between.
+            document = session.get(Document, document_id, with_for_update={"key_share": True})
             if document is None:
-                return
+                raise DocumentDeleted
             for name, value in values.items():
                 setattr(document, name, value)
             if entry is not None:

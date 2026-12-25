@@ -17,6 +17,9 @@ nodes run concurrently, and `link` merges everything they found into the graph.
 
 Nodes do the work and return a human-readable `detail`. They know nothing about
 progress reporting; the runner derives that from LangGraph's task stream.
+
+A document can be deleted while it is here. Whoever notices raises
+`DocumentDeleted`, which ends the run without it counting as a failure.
 """
 
 from __future__ import annotations
@@ -30,7 +33,7 @@ from typing import Annotated, Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, exists, select, update
 
 from docintake.chunking import chunk_markdown, embedding_text
 from docintake.config import Settings
@@ -49,6 +52,10 @@ from docintake.models import STATUS_READY, STATUS_UNSUPPORTED, Chunk, Document
 from docintake.services.knowledge import store_knowledge
 
 _TITLE_HEADING = re.compile(r"^#\s+(.+?)\s*#*\s*$", re.MULTILINE)
+
+
+class DocumentDeleted(Exception):
+    """The document was deleted while it was being ingested."""
 
 
 @dataclass(frozen=True)
@@ -244,6 +251,13 @@ def build_ingest_graph(deps: IngestDeps):
 
     def extract(task: ExtractTask) -> dict[str, Any]:
         assert llm is not None  # fan_out only sends tasks when a model is configured
+        # Passages queue for the model, and the document can be deleted while
+        # they do. Raising ends the run, and the rest of the queue with it.
+        with db.session() as session:
+            passage = exists().where(Chunk.id == uuid.UUID(task["chunk_id"]))
+            still_there = session.scalar(select(passage))
+        if not still_there:
+            raise DocumentDeleted
         try:
             knowledge = llm.extract(
                 title=task["title"], section=task["section"], passage=task["content"]

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import threading
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -22,6 +24,43 @@ def count(context, model) -> int:
 def entity_names(context) -> set[str]:
     with context.db.session() as session:
         return set(session.scalars(select(Entity.name)))
+
+
+def errors(caplog) -> list[str]:
+    return [record.getMessage() for record in caplog.records if record.levelno >= logging.ERROR]
+
+
+def survey(folder: Path, sites: int = 12) -> Path:
+    """A report of one passage per site: more than the model reads at once."""
+    readings = " ".join(f"Kestrel S2 reading {n} was within tolerance." for n in range(1, 31))
+    path = folder / "survey.md"
+    path.write_text(
+        "# Buoy survey\n\n" + "\n\n".join(f"## Site {n}\n\n{readings}" for n in range(1, sites + 1))
+    )
+    return path
+
+
+class Held:
+    """Calls to one method of a test double, kept waiting until they are let go."""
+
+    def __init__(self, monkeypatch, double, method: str) -> None:
+        self._arrived = threading.Semaphore(0)
+        self._let_go = threading.Event()
+        original = getattr(double, method)
+
+        def held(*args, **kwargs):
+            self._arrived.release()
+            assert self._let_go.wait(timeout=10)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(double, method, held)
+
+    def wait_for(self, calls: int) -> None:
+        for _ in range(calls):
+            assert self._arrived.acquire(timeout=10), "The pipeline never got this far."
+
+    def let_go(self) -> None:
+        self._let_go.set()
 
 
 def test_a_word_document_goes_through_every_step(client, context, llm, samples):
@@ -322,6 +361,41 @@ def test_documents_left_unfinished_by_a_restart_are_picked_up_again(client, cont
     assert context.ingestion.resume_unfinished() == 1
 
     assert wait_until_done(client, document_id)["status"] == "ready"
+
+
+def test_deleting_a_document_stops_the_reading_of_its_passages(
+    client, context, llm, monkeypatch, tmp_path, caplog
+):
+    at_once = context.settings.extraction_concurrency
+    reading = Held(monkeypatch, llm, "extract")
+    document = upload(client, survey(tmp_path))["document"]
+    reading.wait_for(at_once)  # the model is busy, and the other passages wait their turn
+    assert count(context, Chunk) > 2 * at_once
+
+    assert client.delete(f"/api/documents/{document['id']}").status_code == 204
+    reading.let_go()
+    context.ingestion.shutdown(wait=True)  # returns once the run has ended
+
+    # What the model was already reading cannot be taken back. Nothing else is started.
+    assert llm.calls["extract"] == at_once
+    assert errors(caplog) == []
+    assert [count(context, model) for model in (Document, Chunk, Entity, Mention)] == [0, 0, 0, 0]
+
+
+def test_a_step_that_fails_because_its_document_was_deleted_is_not_an_error(
+    client, context, llm, monkeypatch, samples, caplog
+):
+    embedding = Held(monkeypatch, context.embedder, "embed_documents")
+    document = upload(client, samples["md"])["document"]
+    embedding.wait_for(1)
+
+    assert client.delete(f"/api/documents/{document['id']}").status_code == 204
+    embedding.let_go()  # to find that the passages it has vectors for are gone
+    context.ingestion.shutdown(wait=True)
+
+    assert errors(caplog) == []
+    assert not llm.calls
+    assert [count(context, model) for model in (Document, Chunk)] == [0, 0]
 
 
 def test_the_service_describes_itself(client):
