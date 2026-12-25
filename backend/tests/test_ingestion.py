@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from pathlib import Path
 
 from fpdf import FPDF
@@ -256,6 +257,37 @@ def test_retrying_a_document_forgets_what_it_no_longer_mentions(
     with context.db.session() as session:
         unmentioned = select(Entity.name).where(~exists().where(Mention.entity_id == Entity.id))
         assert session.scalars(unmentioned).all() == []
+
+
+def test_files_uploaded_together_are_listed_in_an_order_that_does_not_move(client, samples):
+    # One request is one transaction, so all four get the same creation time.
+    order = [("c.md", "md"), ("a.txt", "txt"), ("d.html", "html"), ("b.pdf", "pdf")]
+    with ExitStack() as stack:
+        files = [
+            ("files", (name, stack.enter_context(samples[fmt].open("rb")))) for name, fmt in order
+        ]
+        response = client.post("/api/documents", files=files)
+    ids = {r["document"]["filename"]: r["document"]["id"] for r in response.json()["results"]}
+    for document_id in ids.values():
+        assert wait_until_done(client, document_id)["status"] == "ready"
+
+    def listed() -> list[str]:
+        return [document["filename"] for document in client.get("/api/documents").json()]
+
+    def on_the_map() -> list[str]:
+        nodes = client.get("/api/graph").json()["nodes"]
+        return [node["id"] for node in nodes if node["kind"] == "document"]
+
+    by_name = ["a.txt", "b.pdf", "c.md", "d.html"]
+    assert listed() == by_name
+    assert on_the_map() == [f"doc:{ids[name]}" for name in by_name]
+
+    # Rewriting a row moves it within the table, which is what used to reshuffle the list.
+    for name in ("d.html", "a.txt"):
+        client.post(f"/api/documents/{ids[name]}/retry")
+        assert wait_until_done(client, ids[name])["status"] == "ready"
+        assert listed() == by_name
+        assert on_the_map() == [f"doc:{ids[name]}" for name in by_name]
 
 
 def test_an_upload_over_the_size_limit_is_rejected(client, context, samples):

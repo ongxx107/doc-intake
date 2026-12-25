@@ -88,7 +88,12 @@ def list_documents(session: Session) -> list[dict[str, Any]]:
     )
     rows = session.execute(
         select(Document, chunks.label("chunks"), entities.label("entities")).order_by(
-            Document.created_at.desc()
+            # Files dropped together share a timestamp. Without the tie-breakers
+            # their order is whatever the table scan yields, and it changes
+            # every time one of them is updated.
+            Document.created_at.desc(),
+            Document.filename,
+            Document.id,
         )
     ).all()
     return [document_summary(row.Document, row.chunks, row.entities) for row in rows]

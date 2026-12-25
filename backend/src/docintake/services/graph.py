@@ -216,7 +216,7 @@ def _document_nodes(
             FROM documents d
             WHERE d.status = :ready
               AND (CAST(:ids AS uuid[]) IS NULL OR d.id = ANY(CAST(:ids AS uuid[])))
-            ORDER BY d.created_at
+            ORDER BY d.created_at, d.filename, d.id
             """
         ),
         {"ready": STATUS_READY, "ids": None if document_ids is None else list(document_ids)},
